@@ -96,3 +96,8 @@ body.pl-dragging, body.pl-dragging * { cursor: grabbing !important; user-select:
 .pl-block.person, .pl-chip.person { background: color-mix(in srgb, var(--pc) 16%, #fff); color: color-mix(in srgb, var(--pc) 45%, #1F2A37); border: 1px solid color-mix(in srgb, var(--pc) 30%, #fff); border-left: 4px solid color-mix(in srgb, var(--pc) 55%, #fff); box-shadow: none; }
 .pl-chip.person { border-left-width: 3px; }
 .pl-block.ol.person, .pl-chip.ol.person { background: color-mix(in srgb, var(--pc) 32%, #fff); border-color: color-mix(in srgb, var(--pc) 45%, #fff); border-left-color: var(--pc); }
+
+/* 空き枠を押すとサブタスク作成 */
+.pl-col.can-add { cursor: copy; }
+.pl-col.can-add .pl-block { cursor: grab; }
+.pl-col.can-add .pl-block.ol { cursor: pointer; }

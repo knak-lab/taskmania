@@ -66,7 +66,7 @@ function loadMode() {
   try { const m = localStorage.getItem("tm_planner_mode"); return m === "week" || m === "day" ? m : "weekday"; } catch { return "weekday"; }
 }
 
-export default function PlannerView({ projects, todayStr, ownerColorOf, onUpdateFields, onOpenSub, onToggleDone, extra, assignees, outlook, onLinkOutlook }) {
+export default function PlannerView({ projects, todayStr, ownerColorOf, onUpdateFields, onOpenSub, onToggleDone, extra, assignees, outlook, onLinkOutlook, onCreateAt }) {
   const [mode, setMode] = useState(loadMode);
   // 担当で絞り込み("" = 全員、NO_ASSIGNEE = 担当なし)。assigneesを渡されたタブ(kkr>work)だけで使う
   const [who, setWho] = useState(loadAssigneeFilter);
@@ -93,6 +93,14 @@ export default function PlannerView({ projects, todayStr, ownerColorOf, onUpdate
   const [drag, setDrag] = useState(null); // 表示用: {id, date, start, dur}
   const [chipOpen, setChipOpen] = useState(() => new Set());
   const dragRef = useRef(null); // 進行中のドラッグ(ポインタ座標など)
+  const lastDragEndRef = useRef(0);
+  // 空き枠を押したら、その日・その時刻(30分単位で切り捨て)でサブタスク作成画面を開く
+  function onColClick(e, date) {
+    if (!onCreateAt || Date.now() - lastDragEndRef.current < 400) return;
+    if (e.target.closest(".pl-block")) return;
+    const m = clamp(Math.floor(minuteAt(e.clientY, e.currentTarget) / 30) * 30, H0 * 60, H1 * 60 - 30);
+    onCreateAt(date, toTime(m), whoActive && whoActive !== NO_ASSIGNEE ? whoActive : "");
+  }
   const bodyRef = useRef(null);
   useEffect(() => { try { localStorage.setItem("tm_planner_mode", mode); } catch { /* ignore */ } }, [mode]);
 
@@ -192,6 +200,7 @@ export default function PlannerView({ projects, todayStr, ownerColorOf, onUpdate
     window.removeEventListener("pointercancel", onUp);
     dragRef.current = null;
     if (!d) return;
+    lastDragEndRef.current = Date.now(); // 直後に来る click を「空き枠を押した」と取り違えないように
     cancelAnimationFrame(d.timer);
     document.body.classList.remove("pl-dragging");
     const it = d.item;
@@ -397,7 +406,7 @@ export default function PlannerView({ projects, todayStr, ownerColorOf, onUpdate
               }),
             ]);
             return (
-              <div key={d} className={`pl-col${d === todayStr ? " today" : ""}`} data-pl-date={d}>
+              <div key={d} className={`pl-col${d === todayStr ? " today" : ""}${onCreateAt ? " can-add" : ""}`} data-pl-date={d} onClick={(e) => onColClick(e, d)}>
                 {hours.map((h) => <div key={h} className="pl-hline" style={{ top: (h - H0) * HH }} />)}
                 {hours.map((h) => <div key={`${h}h`} className="pl-hline half" style={{ top: (h - H0 + 0.5) * HH }} />)}
                 {d === todayStr && nowMin >= H0 * 60 && nowMin <= H1 * 60 && <div className="pl-now" style={{ top: ((nowMin - H0 * 60) / 60) * HH }} />}

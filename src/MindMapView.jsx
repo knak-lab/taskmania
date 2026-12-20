@@ -122,7 +122,7 @@ function loadOpen() {
   try { return JSON.parse(localStorage.getItem("tm_map_open") || "{}"); } catch { return {}; }
 }
 
-export default function MindMapView({ rootLabel, projects, themes, allProjects, allThemes, scope, setProjects, setThemes, onOpenPJ, onToggleSub, onOpenSub, onOpenTask, addPJRequest, onAddPJRequestDone, groups }) {
+export default function MindMapView({ rootLabel, projects, themes, allProjects, allThemes, scope, setProjects, setThemes, onOpenPJ, onToggleSub, onOpenSub, onOpenTask, addPJRequest, onAddPJRequestDone, groups, defaultAssignee }) {
   const todayStr = toDateStr(new Date());
   const [open, setOpen] = useState(loadOpen);
   const [sel, setSel] = useState(null);
@@ -236,6 +236,8 @@ export default function MindMapView({ rootLabel, projects, themes, allProjects, 
   const mapPJ = (pjId, f) => setProjects((prev) => prev.map((p) => (p.id === pjId ? f(p) : p)));
   const mapTask = (pjId, taskId, f) => mapPJ(pjId, (p) => ({ ...p, tasks: p.tasks.map((t) => (t.id === taskId ? f(t) : t)) }));
 
+  // 担当の初期値(親に担当が無いとき): kkr>workならログインしている人
+  const meIfWork = (p) => (defaultAssignee && p.owner === "kkr" && p.subcategory === "仕事" ? [defaultAssignee] : []);
   function createNode(parent, type, text) {
     const id = uid();
     // 区分の下に作ったものはその区分(PB / work)に入れる
@@ -244,16 +246,20 @@ export default function MindMapView({ rootLabel, projects, themes, allProjects, 
       setThemes((prev) => [...prev, { id, owner: g ? g.owner : scope.owner, subcategory: g ? g.subcategory : scope.subcategory, name: text }]);
     } else if (type === "pj") {
       const th = parent.type === "theme" ? parent.theme : g;
+      const owner = th ? th.owner : scope.owner;
+      const subcategory = th ? th.subcategory : scope.subcategory;
       setProjects((prev) => [...prev, {
-        id, owner: th ? th.owner : scope.owner, name: text, tasks: [], subcategory: th ? th.subcategory : scope.subcategory,
+        id, owner, name: text, tasks: [], subcategory,
         priority: 2, status: null, completedNote: "", nextAction: "", moyamoya: false, themeId: th ? th.id : null,
+        assignees: meIfWork({ owner, subcategory }),
       }]);
     } else if (type === "task") {
-      mapPJ(parent.id, (p) => ({ ...p, tasks: [...p.tasks, { id, name: text, subtasks: [], startDate: null, endDate: null, estimatedMinutes: null, done: false }] }));
+      mapPJ(parent.id, (p) => ({ ...p, tasks: [...p.tasks, { id, name: text, subtasks: [], startDate: null, endDate: null, estimatedMinutes: null, done: false, assignees: p.assignees?.length ? p.assignees : meIfWork(p) }] }));
     } else if (type === "sub") {
-      mapTask(parent.pjId, parent.id, (t) => ({ ...t, subtasks: [...t.subtasks, {
+      mapPJ(parent.pjId, (p) => ({ ...p, tasks: p.tasks.map((t) => (t.id !== parent.id ? t : { ...t, subtasks: [...t.subtasks, {
         id, text, done: false, priority: 2, scheduledDate: null, startTime: null, estimatedMinutes: null, actualMinutes: null, createdAt: Date.now(), steps: [], skipCount: 0,
-      }] }));
+        assignees: t.assignees?.length ? t.assignees : p.assignees?.length ? p.assignees : meIfWork(p),
+      }] })) }));
     }
     return id;
   }

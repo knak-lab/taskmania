@@ -64,7 +64,7 @@ export async function loadKamoTodos() {
 
 export async function loadAppData() {
   const data = await getJson(GAS_URL);
-  return { projects: data.projects || [], moyamoyaNotes: data.moyamoyaNotes || [], workAdj: data.workAdj || [], themes: data.themes || [], assignees: data.assignees || [], rev: data.rev ?? null };
+  return { projects: data.projects || [], moyamoyaNotes: data.moyamoyaNotes || [], workAdj: data.workAdj || [], themes: data.themes || [], assignees: data.assignees || [], viewerScope: data.viewerScope || 'full', viewerName: data.viewerName || '', rev: data.rev ?? null };
 }
 
 // Outlook の予定(読み取り専用)。from/to は YYYY-MM-DD。outlook: ok | unset(未設定) | fetch_failed など

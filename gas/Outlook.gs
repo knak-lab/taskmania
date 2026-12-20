@@ -8,7 +8,7 @@
 //  スクリプトプロパティ（ICS のリンクは知っていれば誰でも予定を読めるので、画面側のコードには置かない）
 //    OUTLOOK_ICS_URL   : 公開した ICS のリンク（https://outlook.office365.com/owa/calendar/…/calendar.ics）
 //    OUTLOOK_ICS_OWNER : 上のリンクが誰の予定表か（担当者名。未設定なら「永井」）
-//    OUTLOOK_CALENDARS : ほかの人の予定表。1行に「担当者名=ICSのリンク」（例: 田之上=https://…/calendar.ics）
+//    OUTLOOK_CALENDARS : ほかの人の予定表。「担当者名=ICSのリンク」を「;」か改行で区切って並べる（例: 田之上=https://…/calendar.ics;佐藤=https://…/calendar.ics）
 //  画面では担当ボタンと連動し、「全員」かその担当者を選んでいるときだけ表示する
 //
 //  時刻はすべて日本時間として扱う（UTC 指定の時刻だけ +9 時間する）。
@@ -26,7 +26,9 @@ function outlookCalendars_() {
   const list = []
   const first = String(props.getProperty('OUTLOOK_ICS_URL') || '').trim()
   if (first) list.push({ who: String(props.getProperty('OUTLOOK_ICS_OWNER') || '永井').trim(), url: first })
-  String(props.getProperty('OUTLOOK_CALENDARS') || '').split(/[\r\n]+/).forEach(function (line) {
+  // 設定画面の値欄は1行なので、改行のほか「;」「；」でも区切れるようにする
+  String(props.getProperty('OUTLOOK_CALENDARS') || '').split(/[\r\n;；]+/).forEach(function (line) {
+    line = line.replace('＝', '=') // 日本語入力の全角「＝」でもよい
     const eq = line.indexOf('=')
     if (eq <= 0) return
     const who = line.slice(0, eq).trim()
@@ -78,6 +80,31 @@ function outlookSelfCheck() {
   Logger.log('予定表: ' + outlookCalendars_().map(function (c) { return c.who }).join(', '))
   Logger.log('状態: ' + r.outlook + ' / 今日から2週間の予定: ' + r.events.length + '件')
   r.events.slice(0, 10).forEach(function (e) { Logger.log(e.who + ' ' + e.date + ' ' + (e.start || '終日') + ' ' + e.title) })
+  // 予定表ごとの診断（どの人の分が読めていないか）
+  const props = PropertiesService.getScriptProperties().getProperties()
+  Logger.log('OUTLOOK を含むプロパティ名: ' + Object.keys(props).filter(function (k) { return /OUTLOOK/i.test(k) }).join(', '))
+  Logger.log('OUTLOOK_CALENDARS の先頭: ' + String(props.OUTLOOK_CALENDARS || '（未設定）').slice(0, 12) + '…')
+  outlookCalendars_().forEach(function (c) {
+    try {
+      const res = UrlFetchApp.fetch(c.url.replace(/^webcal:/i, 'https:'), { muteHttpExceptions: true, followRedirects: true })
+      const body = res.getContentText('UTF-8')
+      const n = (body.match(/BEGIN:VEVENT/g) || []).length
+      const mine = r.events.filter(function (e) { return e.who === c.who }).length
+      Logger.log(c.who + ': HTTP ' + res.getResponseCode() + ' / ICS形式=' + (/BEGIN:VCALENDAR/.test(body) ? 'はい' : 'いいえ（HTMLのリンクかも）') + ' / 予定の登録数 ' + n + ' / 今日から2週間 ' + mine + '件 / リンク末尾 …' + c.url.slice(-14))
+      // 件名に「□」を付けた(取り込まない)予定の件数と、今日から2週間の分の件名
+      const from = dateStrToMs_(today), to = from + 14 * DAY_MS_
+      let skipped = 0
+      const near = []
+      parseIcs_(body).forEach(function (ev) {
+        if (!isSkippedEvent_(ev)) return
+        skipped++
+        if (ev.start && ev.start.ms >= from && ev.start.ms < to) near.push(msToDateStr_(ev.start.ms) + ' ' + ev.title)
+      })
+      Logger.log(c.who + ': □付きで取り込まない予定(全期間) ' + skipped + '件' + (near.length ? ' / 今日から2週間: ' + near.slice(0, 10).join(' ／ ') : ''))
+    } catch (e) {
+      Logger.log(c.who + ': 取得エラー ' + e)
+    }
+  })
 }
 
 // ---- ここから ICS の読み取り ----
@@ -275,8 +302,14 @@ function expandRrule_(ev, rule, rangeEnd) {
 }
 
 // [rangeStart, rangeEnd) にかかる予定を、日ごとに切り分けて返す
+// 取り込まない予定: 件名の先頭か末尾が「□」のもの（タスクマニアの作業時間をOutlookに押さえた予定。二重に出さないため）
+// ※ Outlookの分類は公開リンク(ICS)に含まれないので目印に使えない
+function isSkippedEvent_(e) {
+  return /^\s*□|□\s*$/.test(e.title || '')
+}
+
 function expandIcs_(text, rangeStart, rangeEnd) {
-  const all = parseIcs_(text).filter(function (e) { return e.start && e.status !== 'CANCELLED' })
+  const all = parseIcs_(text).filter(function (e) { return e.start && e.status !== 'CANCELLED' && !isSkippedEvent_(e) })
   // 繰り返しのうち個別に変更された回（RECURRENCE-ID）は、元の繰り返しからは除く
   const overridden = {}
   all.forEach(function (e) { if (e.recurrenceId && e.uid) overridden[e.uid + '|' + e.recurrenceId.ms] = true })

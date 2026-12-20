@@ -169,6 +169,24 @@ function scopeFor_(email) {
   return list.indexOf(String(email || "").toLowerCase()) >= 0 ? "work" : "full";
 }
 
+// ログインしている人の担当者名（新しく作るPJ・タスク・サブタスクの担当の初期値に使う）
+//   スクリプトプロパティ ASSIGNEE_EMAILS に「担当者名=メールアドレス」を「;」か改行で区切って並べる
+//   （例: 田之上=tanoue@example.com;永井=nagai@example.com）
+//   載っていない人は、全体を見られる人なら OUTLOOK_ICS_OWNER（未設定なら「永井」）、仕事用メンバーなら空
+function viewerName_(email, scope) {
+  const props = PropertiesService.getScriptProperties();
+  const me = String(email || "").trim().toLowerCase();
+  let found = "";
+  String(props.getProperty("ASSIGNEE_EMAILS") || "").split(/[\r\n;；]+/).forEach(function (line) {
+    line = line.replace("＝", "=");
+    const eq = line.indexOf("=");
+    if (eq <= 0 || found) return;
+    if (line.slice(eq + 1).trim().toLowerCase() === me) found = line.slice(0, eq).trim();
+  });
+  if (found) return found;
+  return scope === "work" ? "" : String(props.getProperty("OUTLOOK_ICS_OWNER") || "永井").trim();
+}
+
 function isWorkItem_(x) {
   return x && x.owner === WORK_OWNER && x.subcategory === WORK_SUB;
 }
@@ -207,10 +225,11 @@ function doGet(e) {
       themes: themes.filter(isWorkItem_),
       assignees: assignees,
       viewerScope: "work",
+      viewerName: viewerName_(email, scope),
       rev: rev,
     });
   }
-  return jsonResponse_({ projects: projects, moyamoyaNotes: readMoyamoyaNotes_(), workAdj: readWorkAdj_(), themes: themes, assignees: assignees, viewerScope: "full", rev: rev });
+  return jsonResponse_({ projects: projects, moyamoyaNotes: readMoyamoyaNotes_(), workAdj: readWorkAdj_(), themes: themes, assignees: assignees, viewerScope: "full", viewerName: viewerName_(email, scope), rev: rev });
 }
 
 function doPost(e) {

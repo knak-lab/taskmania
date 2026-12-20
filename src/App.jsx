@@ -765,6 +765,14 @@ function pjLabel(p) {
   return p ? `${p.goalTarget ? "☆" : ""}${p.name}` : "";
 }
 
+// PJ選択リスト用の並び: 名前の先頭の数字の小さい順(☆などの記号は無視)→数字で始まらないPJは元の順のまま後ろ
+function sortPJsByNumber(list) {
+  const num = (p) => { const m = String(p.name || "").replace(/^[\s☆★]+/, "").match(/^\d+/); return m ? Number(m[0]) : null; };
+  return list.map((p, i) => ({ p, i, n: num(p) }))
+    .sort((a, b) => (a.n == null) - (b.n == null) || (a.n ?? 0) - (b.n ?? 0) || a.i - b.i)
+    .map((x) => x.p);
+}
+
 // kkr>workのPJ・タスク・サブタスクには担当を付けられる。選択肢はスプレッドシート(Assigneesシート)で端末間同期
 const DEFAULT_ASSIGNEES = ["永井", "田之上"];
 function isWorkPJ(p) {
@@ -1872,8 +1880,15 @@ export default function App() {
   // Outlookの予定をPJ・タスクに紐づける(サブタスクとして取り込む)画面。{ ev, pjId, taskId }
   const [olLinkModal, setOlLinkModal] = useState(null);
   const lastOlLinkRef = useRef({ pjId: "", taskId: "" });
+  // カレンダーの空き枠から作るサブタスクの画面。{ date, start, dur, title, pjId, taskId, assignees }
+  const [calNewModal, setCalNewModal] = useState(null);
+  // ログインしている人の担当者名(GASの ASSIGNEE_EMAILS で対応づけ)。新しく作るものの担当の初期値
+  const [viewerName, setViewerName] = useState("");
   // 俯瞰ガントからタスクを押したときの編集モーダル({ pjId, taskId })
   const [taskEditModal, setTaskEditModal] = useState(null);
+  // タスク編集で完了済みサブタスクを出すか(端末ごとに覚える)
+  const [showDoneSubs, setShowDoneSubs] = useState(() => { try { return localStorage.getItem("tm_taskedit_showdone") !== "0"; } catch { return true; } });
+  const toggleShowDoneSubs = () => setShowDoneSubs((v) => { try { localStorage.setItem("tm_taskedit_showdone", v ? "0" : "1"); } catch { /* 保存できなくても切替だけはする */ } return !v; });
   const [calGranularity, setCalGranularity] = useState("week");
   const [calDate, setCalDate] = useState(() => toDateStr(new Date()));
   const [calCollapsed, setCalCollapsed] = useState(false);
@@ -1962,6 +1977,7 @@ export default function App() {
       }
       hasLoadedRef.current = true;
       setSaveState("idle");
+      setViewerName(data.viewerName || "");
       if (data.viewerScope !== "work") loadOutlook();
       try {
         const kamo = await loadKamoTodos();
@@ -2485,6 +2501,53 @@ export default function App() {
     }));
   }
 
+  // タスク内でサブタスクdragIdをtargetIdの前(after=trueなら後)へ移す(タスク編集のドラッグ並び替え)
+  function moveSubtaskTo(pjId, taskId, dragId, targetId, after) {
+    setProjects((prev) => prev.map((p) => (p.id !== pjId ? p : {
+      ...p,
+      tasks: p.tasks.map((t) => {
+        if (t.id !== taskId || dragId === targetId) return t;
+        const moving = t.subtasks.find((s) => s.id === dragId);
+        if (!moving) return t;
+        const rest = t.subtasks.filter((s) => s.id !== dragId);
+        const k = rest.findIndex((s) => s.id === targetId);
+        if (k < 0) return t;
+        rest.splice(after ? k + 1 : k, 0, moving);
+        return { ...t, subtasks: rest };
+      }),
+    })));
+  }
+  // ドラッグ中の状態 { id, overId, after }。⋮⋮をつまんで上下に動かし、離した位置に入れる
+  const [subDrag, setSubDrag] = useState(null);
+  const subDragRef = useRef(null);
+  const subListRef = useRef(null);
+  function onSubGripDown(e, id) {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    subDragRef.current = { id, overId: null, after: false };
+    setSubDrag(subDragRef.current);
+  }
+  function onSubGripMove(e) {
+    const d = subDragRef.current;
+    if (!d || !subListRef.current) return;
+    let overId = null, after = false;
+    for (const el of subListRef.current.querySelectorAll("li[data-sub]")) {
+      const rc = el.getBoundingClientRect();
+      overId = el.dataset.sub;
+      if (e.clientY < rc.top + rc.height / 2) { after = false; break; }
+      after = true;
+    }
+    if (overId === d.overId && after === d.after) return;
+    subDragRef.current = { ...d, overId, after };
+    setSubDrag(subDragRef.current);
+  }
+  function onSubGripUp(pjId, taskId) {
+    const d = subDragRef.current;
+    subDragRef.current = null;
+    setSubDrag(null);
+    if (d?.overId && d.overId !== d.id) moveSubtaskTo(pjId, taskId, d.id, d.overId, d.after);
+  }
+
   function updatePJStatus(pjId, status) {
     setProjects((prev) => prev.map((p) => (p.id === pjId ? { ...p, status: status || null } : p)));
   }
@@ -2561,12 +2624,14 @@ export default function App() {
     if (e && e.preventDefault) e.preventDefault();
     const trimmed = (inputRef.current ? inputRef.current.value : addText).trim();
     if (!trimmed) return;
+    // 担当の初期値: 親に担当があれば引き継ぐ。無ければ(kkr>workのとき)ログインしている人
+    const meIfWork = (p) => (isWorkPJ(p) && viewerName ? [viewerName] : []);
     if (addLevel === "pj") {
-      setProjects((prev) => [...prev, project(effectiveOwner, trimmed, [], ownerHasSub ? addSub : null, addPJPriority)]);
+      const np = project(effectiveOwner, trimmed, [], ownerHasSub ? addSub : null, addPJPriority);
+      setProjects((prev) => [...prev, { ...np, assignees: meIfWork(np) }]);
     } else if (addLevel === "task") {
       if (!addPJId) return;
-      // 担当は親(PJ)から引き継ぐ
-      setProjects((prev) => prev.map((p) => (p.id === addPJId ? { ...p, tasks: [...p.tasks, { ...task(trimmed, [], addTaskStartDate, addTaskEndDate), assignees: p.assignees || [] }] } : p)));
+      setProjects((prev) => prev.map((p) => (p.id === addPJId ? { ...p, tasks: [...p.tasks, { ...task(trimmed, [], addTaskStartDate, addTaskEndDate), assignees: p.assignees?.length ? p.assignees : meIfWork(p) }] } : p)));
     } else {
       if (!addPJId || !addTaskId) return;
       const parentTask = projects.find((p) => p.id === addPJId)?.tasks.find((t) => t.id === addTaskId);
@@ -2577,7 +2642,7 @@ export default function App() {
       }
       setProjects((prev) => prev.map((p) => {
         if (p.id !== addPJId) return p;
-        return { ...p, tasks: p.tasks.map((t) => t.id === addTaskId ? { ...t, subtasks: [...t.subtasks, { ...sub(trimmed, false, addPriority, clampedDate, addStartTime, addEstMinutes ? Number(addEstMinutes) : null), assignees: t.assignees?.length ? t.assignees : p.assignees || [] }] } : t) };
+        return { ...p, tasks: p.tasks.map((t) => t.id === addTaskId ? { ...t, subtasks: [...t.subtasks, { ...sub(trimmed, false, addPriority, clampedDate, addStartTime, addEstMinutes ? Number(addEstMinutes) : null), assignees: t.assignees?.length ? t.assignees : p.assignees?.length ? p.assignees : meIfWork(p) }] } : t) };
       }));
     }
     setAddText(""); setAddDate(""); setAddStartTime(""); setAddEstMinutes(""); setAddTaskStartDate(""); setAddTaskEndDate("");
@@ -2888,20 +2953,20 @@ export default function App() {
 
   function removePJ(id) {
     const p = projects.find((pp) => pp.id === id);
-    if (!window.confirm(`PJ「${p?.name || ""}」を削除します。配下のタスク・サブタスクも全て消えるが、よいか?`)) return;
+    if (!window.confirm(`PJ「${p?.name || ""}」を削除します。配下のタスク・サブタスクも全て消えますが、よろしいですか？`)) return;
     setProjects((prev) => prev.filter((p) => p.id !== id));
   }
   function removeTask(pjId, taskId) {
     const p = projects.find((pp) => pp.id === pjId);
     const t = p?.tasks.find((tt) => tt.id === taskId);
-    if (!window.confirm(`タスク「${t?.name || ""}」を削除します。配下のサブタスクも全て消えるが、よいか?`)) return;
+    if (!window.confirm(`タスク「${t?.name || ""}」を削除します。配下のサブタスクも全て消えますが、よろしいですか？`)) return;
     setProjects((prev) => prev.map((p) => (p.id === pjId ? { ...p, tasks: p.tasks.filter((t) => t.id !== taskId) } : p)));
   }
   function removeSubtask(pjId, taskId, subId) {
     const p = projects.find((pp) => pp.id === pjId);
     const t = p?.tasks.find((tt) => tt.id === taskId);
     const s = t?.subtasks.find((ss) => ss.id === subId);
-    if (!window.confirm(`サブタスク「${s?.text || ""}」を削除するが、よいか?`)) return;
+    if (!window.confirm(`サブタスク「${s?.text || ""}」を削除します。よろしいですか？`)) return;
     setProjects((prev) => prev.map((p) => p.id !== pjId ? p : { ...p, tasks: p.tasks.map((t) => t.id !== taskId ? t : { ...t, subtasks: t.subtasks.filter((s) => s.id !== subId) }) }));
   }
   function duplicateSubtask(pjId, taskId, subId, overrides = {}) {
@@ -3672,6 +3737,14 @@ export default function App() {
             </>
           )}
 
+          {showTaskSections && mainView === "today" && showWorkSummary && (
+            <div style={styles.brainRow}>
+              <BrainBadge label="1日" ratio={dayBrainRatio} moyaCount={totalMoyamoyaCount} />
+              <BrainBadge label="今週" ratio={weekSummary.brainRatio} />
+              <BrainBadge label="来週" ratio={nextWeekSummary.ratio} />
+              <BrainBadge label="先週" ratio={lastWeekSummary.ratio} />
+            </div>
+          )}
           {showTaskSections && mainView === "today" && (
             <PlannerView
               projects={visibleProjects}
@@ -3688,6 +3761,14 @@ export default function App() {
                 const p = visibleProjects.find((x) => x.id === last.pjId && !x.status);
                 const t = p && p.tasks.find((x) => x.id === last.taskId);
                 setOlLinkModal({ ev, pjId: p ? p.id : "", taskId: t ? t.id : "" });
+              }}
+              onCreateAt={(date, start, who) => {
+                const last = lastOlLinkRef.current;
+                const p = visibleProjects.find((x) => x.id === last.pjId && !x.status);
+                const t = p && p.tasks.find((x) => x.id === last.taskId);
+                // 担当: カレンダーで担当者を選んでいればその人、そうでなければログインしている人
+                const me = who || viewerName;
+                setCalNewModal({ date, start, dur: 60, title: "", pjId: p ? p.id : "", taskId: t ? t.id : "", assignees: me ? [me] : [] });
               }}
               extra={(
                 <section style={styles.todayView}>
@@ -3716,14 +3797,6 @@ export default function App() {
 
           {showTaskSections && mainView === "overview" && (
             <>
-              {showWorkSummary && (
-                <div style={styles.brainRow}>
-                  <BrainBadge label="1日" ratio={dayBrainRatio} moyaCount={totalMoyamoyaCount} />
-                  <BrainBadge label="今週" ratio={weekSummary.brainRatio} />
-                  <BrainBadge label="来週" ratio={nextWeekSummary.ratio} />
-                  <BrainBadge label="先週" ratio={lastWeekSummary.ratio} />
-                </div>
-              )}
               <div style={styles.sectionTitleRow}>
                 <h3 style={{ ...styles.sectionTitleFlush, fontWeight: 900 }}>ロードマップ（月×PJ）</h3>
               </div>
@@ -3734,6 +3807,7 @@ export default function App() {
 
           {showTaskSections && mainView === "map" && (
             <MindMapView
+              defaultAssignee={viewerName}
               rootLabel={topTab === "総合" ? "総合" : topTab === "家族" ? "家族" : subTab === "総合" ? topTab : `${topTab}・${SUB_TABS.find((s) => s.key === subTab)?.label || subTab}`}
               projects={visibleProjects.filter((p) => !p.status)}
               themes={visibleThemes}
@@ -3820,12 +3894,29 @@ export default function App() {
                   </div>
                   <div style={{ ...styles.sectionTitleRow, marginTop: 12 }}>
                     <h4 style={styles.sectionTitleFlush}>サブタスク</h4>
-                    <button type="button" onClick={() => openAddSubtaskModal(pjId, t.id, pjLabel(p), t.name)} style={styles.inlineAddBtn}>＋サブ</button>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {t.subtasks.some((s) => s.done) && (
+                        <button type="button" onClick={toggleShowDoneSubs} aria-pressed={!showDoneSubs}
+                          title={showDoneSubs ? "完了済みのサブタスクを隠す" : "完了済みのサブタスクを表示"}
+                          style={{ ...styles.inlineAddBtn, fontSize: 16, lineHeight: 1, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 3, background: showDoneSubs ? undefined : "#FFF1E0", borderColor: showDoneSubs ? undefined : "#EE8A12" }}>
+                          🙈{!showDoneSubs && <span style={{ fontSize: 11, fontWeight: 700, color: "#B5650A" }}>{t.subtasks.filter((s) => s.done).length}</span>}
+                        </button>
+                      )}
+                      <button type="button" onClick={() => openAddSubtaskModal(pjId, t.id, pjLabel(p), t.name)} style={styles.inlineAddBtn}>＋サブ</button>
+                    </div>
                   </div>
-                  <ul style={styles.detailTaskList}>
+                  <ul style={styles.detailTaskList} ref={subListRef}>
                     {t.subtasks.length === 0 && <li style={styles.emptySmall}>サブタスクなし</li>}
-                    {t.subtasks.map((s) => (
-                      <li key={s.id} style={{ ...styles.calendarLine1, marginBottom: 4 }}>
+                    {t.subtasks.length > 0 && !showDoneSubs && t.subtasks.every((s) => s.done) && <li style={styles.emptySmall}>未完了のサブタスクなし</li>}
+                    {(showDoneSubs ? t.subtasks : t.subtasks.filter((s) => !s.done)).map((s) => (
+                      <li key={s.id} data-sub={s.id} style={{
+                        ...styles.calendarLine1, marginBottom: 4,
+                        opacity: subDrag?.id === s.id ? 0.45 : 1,
+                        boxShadow: subDrag && subDrag.overId === s.id && subDrag.id !== s.id ? (subDrag.after ? "0 3px 0 #2C3645" : "0 -3px 0 #2C3645") : "none",
+                      }}>
+                        <span onPointerDown={(e) => onSubGripDown(e, s.id)} onPointerMove={onSubGripMove} onPointerUp={() => onSubGripUp(pjId, t.id)} onPointerCancel={() => onSubGripUp(pjId, t.id)}
+                          title="ドラッグで並び替え" aria-label="ドラッグで並び替え"
+                          style={{ cursor: subDrag?.id === s.id ? "grabbing" : "grab", touchAction: "none", userSelect: "none", color: "#A3ADB7", fontSize: 13, letterSpacing: -3, padding: "6px 6px 6px 0", flex: "none" }}>⋮⋮</span>
                         <button onClick={() => toggleSubtaskDone(pjId, t.id, s.id)} aria-label={s.done ? "未完了に戻す" : "完了にする"} style={styles.stampWrap}>
                           {s.done ? <span style={styles.hankoStamp} className={stamping === s.id ? "hanko-pop" : ""}>済</span> : <span style={styles.hankoEmpty} />}
                         </button>
@@ -4033,9 +4124,71 @@ export default function App() {
             );
           })()}
 
+          {calNewModal && (() => {
+            const m = calNewModal;
+            const set = (patch) => setCalNewModal({ ...m, ...patch });
+            const pjs = sortPJsByNumber(visibleProjects.filter((p) => !p.status));
+            const p = pjs.find((x) => x.id === m.pjId);
+            const ok = !!(p && m.taskId && m.title.trim());
+            const create = (e) => {
+              e?.preventDefault();
+              if (!ok) return;
+              const s = { ...sub(m.title.trim(), false, 2, m.date, m.start, m.dur ? Number(m.dur) : null), assignees: isWorkPJ(p) ? m.assignees : [] };
+              setProjects((prev) => prev.map((pp) => (pp.id !== m.pjId ? pp : { ...pp, tasks: pp.tasks.map((t) => (t.id !== m.taskId ? t : { ...t, subtasks: [...t.subtasks, s] })) })));
+              lastOlLinkRef.current = { pjId: m.pjId, taskId: m.taskId };
+              setCalNewModal(null);
+            };
+            return (
+              <div style={styles.modalOverlay} onClick={() => setCalNewModal(null)}>
+                <div style={styles.modalBox} onClick={(e) => e.stopPropagation()}>
+                  <div style={styles.modalHeader}>
+                    <h3 style={styles.modalTitle}>サブタスクを追加</h3>
+                    <button type="button" onClick={() => setCalNewModal(null)} aria-label="閉じる" style={styles.modalCloseBtn}>×</button>
+                  </div>
+                  <form onSubmit={create}>
+                    <input autoFocus value={m.title} onChange={(e) => set({ title: e.target.value })} placeholder="新しいサブタスク…" style={{ ...styles.input, width: "100%", boxSizing: "border-box", marginBottom: 10 }} aria-label="サブタスク名" />
+                    <div style={styles.scheduleEditRow}>
+                      <label style={styles.scheduleEditField}>
+                        <span style={styles.scheduleEditLabel}>日付</span>
+                        <input type="date" value={m.date} onChange={(e) => set({ date: e.target.value })} style={styles.scheduleEditInput} />
+                      </label>
+                      <label style={styles.scheduleEditField}>
+                        <span style={styles.scheduleEditLabel}>開始</span>
+                        <input type="time" step="900" value={m.start} onChange={(e) => set({ start: e.target.value })} style={styles.scheduleEditInput} />
+                      </label>
+                      <label style={styles.scheduleEditField}>
+                        <span style={styles.scheduleEditLabel}>想定(分)</span>
+                        <input type="number" min="0" step="15" value={m.dur} onChange={(e) => set({ dur: e.target.value })} style={{ ...styles.scheduleEditInput, width: 64 }} />
+                      </label>
+                      {p && isWorkPJ(p) && (
+                        <label style={styles.scheduleEditField}>
+                          <span style={styles.scheduleEditLabel}>担当</span>
+                          <AssigneePicker value={m.assignees} assignees={assignees} onChange={(v) => set({ assignees: v })} onEditList={editAssignees} style={styles.scheduleEditInput} />
+                        </label>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
+                      <select value={m.pjId} onChange={(e) => set({ pjId: e.target.value, taskId: "" })} style={styles.select} aria-label="PJ">
+                        <option value="">PJを選ぶ…</option>
+                        {pjs.map((x) => <option key={x.id} value={x.id}>{pjLabel(x)}</option>)}
+                      </select>
+                      <select value={m.taskId} onChange={(e) => set({ taskId: e.target.value })} style={styles.select} aria-label="タスク" disabled={!p}>
+                        <option value="">{p ? (p.tasks.length ? "タスクを選ぶ…" : "このPJにはタスクがありません") : "先にPJを選んでください"}</option>
+                        {(p ? p.tasks : []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                      </select>
+                    </div>
+                    <div style={styles.modalActions}>
+                      <button type="submit" disabled={!ok} style={{ ...styles.addBtn, opacity: ok ? 1 : 0.4 }}>追加</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            );
+          })()}
+
           {olLinkModal && (() => {
             const { ev, pjId, taskId } = olLinkModal;
-            const pjs = visibleProjects.filter((p) => !p.status);
+            const pjs = sortPJsByNumber(visibleProjects.filter((p) => !p.status));
             const p = pjs.find((x) => x.id === pjId);
             const dur = ev.start ? Math.max(15, timeToMinutes(ev.end) - timeToMinutes(ev.start)) : null;
             const link = () => {
