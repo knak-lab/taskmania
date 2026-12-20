@@ -356,9 +356,37 @@ function monthlyRepeatDateIn(y, m, n, w) {
   return toDateStr(last);
 }
 
+// 毎月◯日は "d{日}" で持つ(1〜31。"dL"は末日)。その月に無い日(2月30日など)は月末に寄せる
+function parseMonthDayRepeat(v) {
+  const m = typeof v === "string" && v.match(/^d([1-9]|[12]\d|3[01]|L)$/);
+  return m ? (m[1] === "L" ? "L" : Number(m[1])) : null;
+}
+function monthDayRepeatLabel(day) {
+  return day === "L" ? "末日" : `${day}日`;
+}
+// y年m月(1始まり)の毎月◯日
+function monthDayDateIn(y, m, day) {
+  const last = new Date(y, m, 0).getDate();
+  const dd = day === "L" ? last : Math.min(day, last);
+  return `${y}-${String(m).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
+}
+// dateStr当日を含めて、繰り返し設定に合う最初の日(設定直後に予定日を合わせるのに使う)
+function firstOccurrenceOnOrAfter(dateStr, v) {
+  if (typeof v === "number") return nextWeekdayOnOrAfter(dateStr, v);
+  const md = parseMonthDayRepeat(v);
+  if (md != null) {
+    const [y, m] = dateStr.split("-").map(Number);
+    const here = monthDayDateIn(y, m, md);
+    return here >= dateStr ? here : monthDayDateIn(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1, md);
+  }
+  return dateStr;
+}
+
 function repeatWeekdayShortLabel(v) {
   const mr = parseMonthlyRepeat(v);
   if (mr) return monthlyRepeatLabel(mr.n, mr.w);
+  const md = parseMonthDayRepeat(v);
+  if (md != null) return monthDayRepeatLabel(md);
   if (v === "daily") return "毎日";
   if (v === "weekday") return "平日";
   if (v === "satsun") return "土日";
@@ -371,6 +399,8 @@ function repeatWeekdayShortLabel(v) {
 function repeatWeekdayTitle(v) {
   const mr = parseMonthlyRepeat(v);
   if (mr) return `毎月${monthlyRepeatLabel(mr.n, mr.w)}`;
+  const md = parseMonthDayRepeat(v);
+  if (md != null) return `毎月${monthDayRepeatLabel(md)}`;
   if (v === "daily") return "毎日";
   if (v === "weekday") return "平日(月〜金・祝日除く)";
   if (v === "satsun") return "毎週土曜・日曜";
@@ -492,6 +522,91 @@ function nextBusinessDayOnOrAfter(dateStr) {
 }
 
 // 次回発生日を計算。weekdayが"weekday"なら平日(月~金・祝日除く)を繰り返す。shiftHolidayがtrueなら祝日・土日の場合1日ずつ後ろへずらす
+// 繰り返しの「毎週◯曜」「毎月◯日」を選ぶポップアップ
+function RepeatPickerModal({ kind, initial, onConfirm, onClose }) {
+  const [val, setVal] = useState(initial);
+  const cell = (selected) => ({ padding: "8px 0", fontSize: 13, fontWeight: 700, borderRadius: 6, cursor: "pointer", fontFamily: "inherit", border: "1.5px solid #2C3645", background: selected ? "#2C3645" : "#FFFFFF", color: selected ? "#FFFFFF" : "#2C3645" });
+  return createPortal(
+    <div style={{ ...styles.modalOverlay, zIndex: 60 }} onClick={(e) => { e.stopPropagation(); onClose(); }}>
+      <div style={{ ...styles.modalBox, maxWidth: 340 }} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.modalHeader}>
+          <h3 style={styles.modalTitle}>{kind === "weekly" ? "毎週 何曜日？" : "毎月 何日？"}</h3>
+          <button type="button" onClick={onClose} aria-label="閉じる" style={styles.modalCloseBtn}>×</button>
+        </div>
+        {kind === "weekly" ? (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
+            {MON_FIRST_LABELS.map((label) => {
+              const idx = WEEKDAY_LABELS.indexOf(label);
+              return <button key={idx} type="button" onClick={() => setVal(idx)} style={cell(val === idx)}>{label}</button>;
+            })}
+          </div>
+        ) : (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
+              {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                <button key={d} type="button" onClick={() => setVal(d)} style={cell(val === d)}>{d}</button>
+              ))}
+              <button type="button" onClick={() => setVal("L")} style={{ ...cell(val === "L"), gridColumn: "span 4" }}>末日</button>
+            </div>
+            <p style={{ ...styles.emptySmall, marginTop: 6 }}>29〜31日はその日が無い月は月末になります</p>
+          </>
+        )}
+        <div style={styles.modalActions}>
+          <button type="button" disabled={val == null} onClick={() => onConfirm(val)} style={{ ...styles.addBtn, opacity: val == null ? 0.4 : 1 }}>決定</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// 繰り返しのプルダウン。「毎週◯曜…」「毎月◯日…」はポップアップで曜日・日にちを選ぶ
+function RepeatSelect({ value, scheduledDate, onChange, style }) {
+  const [picker, setPicker] = useState(null);
+  const md = parseMonthDayRepeat(value);
+  const isWeekly = typeof value === "number";
+  const selectValue = parseMonthlyRepeat(value) ? "monthly" : isWeekly ? "weekly" : md != null ? "monthday" : (value ?? "");
+  const baseDate = scheduledDate || toDateStr(new Date());
+  // 確定時は予定日を最初の該当日へ合わせる(当日が該当日ならそのまま)
+  const apply = (v) => {
+    const aligned = firstOccurrenceOnOrAfter(baseDate, v);
+    onChange(v, aligned !== scheduledDate ? aligned : null);
+  };
+  return (
+    <>
+      <select value={selectValue} onChange={(e) => {
+        const v = e.target.value;
+        if (v === "weekly") { setPicker({ kind: "weekly", initial: isWeekly ? value : new Date(baseDate + "T00:00:00").getDay() }); return; }
+        if (v === "monthday") { setPicker({ kind: "monthday", initial: md ?? Number(baseDate.slice(8, 10)) }); return; }
+        if (v === "monthly-same") { onChange(`d${Number(baseDate.slice(8, 10))}`, null); return; }
+        onChange(v === "" ? "" : v === "monthly" ? monthlyRepeatFromDate(baseDate) : v, null);
+      }} style={style}>
+        <option value="">なし</option>
+        <option value="daily">毎日</option>
+        <option value="weekday">平日(月〜金・祝日除く)</option>
+        <option value="satsun">毎週土曜・日曜</option>
+        <option value="weekly">毎週◯曜…</option>
+        <option value="monthly-same">毎月(予定日と同じ日)</option>
+        <option value="monthday">毎月◯日…</option>
+        <option value="monthly">毎月第N◯曜</option>
+        <option value="3m">3ヶ月毎</option>
+        <option value="6m">半年毎</option>
+        <option value="1y">1年毎</option>
+      </select>
+      {(isWeekly || md != null) && (
+        <button type="button" onClick={(e) => { e.preventDefault(); setPicker(isWeekly ? { kind: "weekly", initial: value } : { kind: "monthday", initial: md }); }}
+          style={{ ...styles.inlineAddBtn, marginTop: 3, alignSelf: "flex-start" }} title="曜日・日にちを変更">
+          {repeatWeekdayTitle(value)} ✎
+        </button>
+      )}
+      {picker && (
+        <RepeatPickerModal kind={picker.kind} initial={picker.initial} onClose={() => setPicker(null)}
+          onConfirm={(v) => { setPicker(null); apply(picker.kind === "weekly" ? v : `d${v}`); }} />
+      )}
+    </>
+  );
+}
+
 function computeNextRecurrenceDate(currentDateStr, weekday, shiftHoliday) {
   if (weekday === "daily") {
     let d = addDaysStr(currentDateStr, 1);
@@ -513,6 +628,16 @@ function computeNextRecurrenceDate(currentDateStr, weekday, shiftHoliday) {
     const [y, m] = currentDateStr.split("-").map(Number);
     let next = monthlyRepeatDateIn(y, m, mr.n, mr.w);
     if (next <= currentDateStr) next = monthlyRepeatDateIn(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1, mr.n, mr.w);
+    if (shiftHoliday) {
+      while (isWeekendOrHoliday(next)) next = addDaysStr(next, 1);
+    }
+    return next;
+  }
+  const md = parseMonthDayRepeat(weekday);
+  if (md != null) {
+    const [y, m] = currentDateStr.split("-").map(Number);
+    let next = monthDayDateIn(y, m, md);
+    if (next <= currentDateStr) next = monthDayDateIn(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1, md);
     if (shiftHoliday) {
       while (isWeekendOrHoliday(next)) next = addDaysStr(next, 1);
     }
@@ -2867,17 +2992,12 @@ export default function App() {
       <>
         <label style={styles.scheduleEditField}>
           <span style={styles.scheduleEditLabel}>繰り返し{p.owner === "kkr" && p.subcategory === "仕事" ? "(休日は翌日へ)" : ""}</span>
-          <select value={parseMonthlyRepeat(s.repeatWeekday) ? "monthly" : (s.repeatWeekday ?? "")} onChange={(e) => { const v = e.target.value; updateSubtaskSchedule(p.id, t.id, s.id, "repeatWeekday", v === "" ? "" : v === "monthly" ? monthlyRepeatFromDate(s.scheduledDate || toDateStr(new Date())) : /^\d$/.test(v) ? Number(v) : v); }} style={styles.scheduleEditInput}>
-            <option value="">なし</option>
-            <option value="daily">毎日</option>
-            <option value="weekday">平日(月〜金・祝日除く)</option>
-            <option value="satsun">毎週土曜・日曜</option>
-            {WEEKDAY_LABELS.map((label, idx) => <option key={idx} value={idx}>毎週{label}曜</option>)}
-            <option value="monthly">毎月第N◯曜</option>
-            <option value="3m">3ヶ月毎</option>
-            <option value="6m">半年毎</option>
-            <option value="1y">1年毎</option>
-          </select>
+          <RepeatSelect value={s.repeatWeekday} scheduledDate={s.scheduledDate} style={styles.scheduleEditInput}
+            onChange={(v, alignedDate) => {
+              const patch = { repeatWeekday: v === "" ? null : v };
+              if (alignedDate && (!t.endDate || alignedDate <= t.endDate)) patch.scheduledDate = alignedDate;
+              updateSubtaskFields(p.id, t.id, s.id, patch);
+            }} />
         </label>
         {parseMonthlyRepeat(s.repeatWeekday) && (() => {
           const mr = parseMonthlyRepeat(s.repeatWeekday);

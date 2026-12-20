@@ -46,6 +46,7 @@ function timesPerWeek(r) {
   if (r === "weekday" || r === "daily") return 5;
   if (r === "satsun") return 0;
   if (typeof r === "string" && /^m[1-5]-[0-6]$/.test(r)) return 1 / 4;
+  if (typeof r === "string" && /^d([1-9]|[12]\d|3[01]|L)$/.test(r)) return 1 / 4;
   if (r === "3m") return 1 / 13;
   if (r === "6m") return 1 / 26;
   if (r === "1y") return 1 / 52;
