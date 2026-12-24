@@ -143,6 +143,7 @@ function setup() {
   getOrCreateSheet_(SHEET_WORKADJ, WORKADJ_HEADERS);
   getOrCreateSheet_(SHEET_THEMES, THEMES_HEADERS);
   getOrCreateSheet_(SHEET_ASSIGNEES, ASSIGNEES_HEADERS);
+  getOrCreateSheet_(SHEET_FREEMAPS, FREEMAPS_HEADERS); // 自由マップ(FreeMap.gs)
   Logger.log("セットアップ完了: Projects / Tasks / Subtasks / Steps / MoyamoyaNotes / WorkAdjustments シートを用意しました");
 }
 
@@ -226,10 +227,11 @@ function doGet(e) {
       assignees: assignees,
       viewerScope: "work",
       viewerName: viewerName_(email, scope),
+      freeMaps: readFreeMaps_(scope),
       rev: rev,
     });
   }
-  return jsonResponse_({ projects: projects, moyamoyaNotes: readMoyamoyaNotes_(), workAdj: readWorkAdj_(), themes: themes, assignees: assignees, viewerScope: "full", viewerName: viewerName_(email, scope), rev: rev });
+  return jsonResponse_({ projects: projects, moyamoyaNotes: readMoyamoyaNotes_(), workAdj: readWorkAdj_(), themes: themes, assignees: assignees, viewerScope: "full", viewerName: viewerName_(email, scope), freeMaps: readFreeMaps_(scope), rev: rev });
 }
 
 function doPost(e) {
@@ -247,6 +249,9 @@ function doPost(e) {
     const scope = scopeFor_(email);
     lock.waitLock(20000);
     if (body.ops !== undefined || body.read === true) return handleOps_(body, scope);
+    // 自由マップは1枚ずつ（FreeMap.gs）。PJ の版(rev)とは関係しない
+    if (body.freeMapUpsert !== undefined) return jsonResponse_({ ok: true, updatedAt: upsertFreeMap_(body.freeMapUpsert, scope) });
+    if (body.freeMapDelete !== undefined) return jsonResponse_({ ok: true, deleted: deleteFreeMap_(body.freeMapDelete, scope) });
     let projectCount = null;
     let projectsRev = null;
     let moyamoyaCount = null;

@@ -64,7 +64,7 @@ export async function loadKamoTodos() {
 
 export async function loadAppData() {
   const data = await getJson(GAS_URL);
-  return { projects: data.projects || [], moyamoyaNotes: data.moyamoyaNotes || [], workAdj: data.workAdj || [], themes: data.themes || [], assignees: data.assignees || [], viewerScope: data.viewerScope || 'full', viewerName: data.viewerName || '', rev: data.rev ?? null };
+  return { projects: data.projects || [], moyamoyaNotes: data.moyamoyaNotes || [], workAdj: data.workAdj || [], themes: data.themes || [], assignees: data.assignees || [], viewerScope: data.viewerScope || 'full', viewerName: data.viewerName || '', freeMaps: data.freeMaps || [], rev: data.rev ?? null };
 }
 
 // Outlook の予定(読み取り専用)。from/to は YYYY-MM-DD。outlook: ok | unset(未設定) | fetch_failed など
@@ -108,4 +108,13 @@ export async function saveThemes(themes) {
 
 export async function saveAssignees(assignees) {
   return postJson({ assignees });
+}
+
+// 自由マップは1枚ずつ保存・削除する（PJ の全件保存とは別。gas/FreeMap.gs）
+export async function saveFreeMap(map) {
+  return postJson({ freeMapUpsert: map });
+}
+
+export async function deleteFreeMap(id) {
+  return postJson({ freeMapDelete: id });
 }

@@ -1,9 +1,10 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
-import { loadAppData, loadOutlookEvents, loadRev, loadKamoTodos, saveProjects as gasSave, saveMoyamoyaNotes as gasSaveMoyamoyaNotes, saveWorkAdj as gasSaveWorkAdj, saveThemes as gasSaveThemes, saveAssignees as gasSaveAssignees, sendToCalendar as gasSendToCalendar } from "./api/gas";
+import { loadAppData, loadOutlookEvents, loadRev, loadKamoTodos, saveProjects as gasSave, saveMoyamoyaNotes as gasSaveMoyamoyaNotes, saveWorkAdj as gasSaveWorkAdj, saveThemes as gasSaveThemes, saveAssignees as gasSaveAssignees, sendToCalendar as gasSendToCalendar, saveFreeMap, deleteFreeMap } from "./api/gas";
 import MindMapView from "./MindMapView";
 import RoadmapView from "./RoadmapView";
+import FreeMapView from "./FreeMapView";
 import PlannerView from "./PlannerView";
 import { deviceGet, deviceSet } from "./auth/deviceStore";
 
@@ -1939,6 +1940,55 @@ export default function App() {
   const [hiddenCompletedTasks, setHiddenCompletedTasks] = useState(() => new Set());
   const [hiddenCompletedPJSections, setHiddenCompletedPJSections] = useState(() => new Set());
   const [pjDetailModal, setPjDetailModal] = useState(null);
+  // ---- 自由マップ(FreeMapView)。PJの全件保存とは別に、1枚ずつ1.5秒遅らせてまとめて保存する ----
+  const [freeMaps, setFreeMaps] = useState([]);
+  const [freeMapSave, setFreeMapSave] = useState("idle"); // idle | saving | saved | error
+  const freeMapsRef = useRef([]);
+  freeMapsRef.current = freeMaps;
+  const freeMapTimers = useRef({}); // id → 保存待ちのタイマー
+  const freeMapPending = useRef(new Set()); // まだ保存できていない id(読み込み直しで上書きしない)
+  const flushFreeMap = useCallback(async (id) => {
+    clearTimeout(freeMapTimers.current[id]);
+    delete freeMapTimers.current[id];
+    const m = freeMapsRef.current.find((x) => x.id === id);
+    if (!m) return;
+    setFreeMapSave("saving");
+    try {
+      const res = await saveFreeMap(m);
+      // 古いGAS(自由マップ未対応)は何もせず ok だけ返すので、updatedAt が無ければ失敗扱い
+      if (res?.updatedAt == null) throw new Error("サーバーが自由マップの保存に対応していません(GAS未反映)");
+      if (freeMapsRef.current.find((x) => x.id === id)?.updatedAt === m.updatedAt) freeMapPending.current.delete(id);
+      setFreeMapSave(Object.keys(freeMapTimers.current).length ? "saving" : "saved");
+    } catch (err) {
+      console.warn("[freemap] save failed", err);
+      setFreeMapSave("error");
+    }
+  }, []);
+  const upsertFreeMap = useCallback((map) => {
+    const m = { ...map, updatedAt: Date.now() };
+    freeMapPending.current.add(m.id);
+    setFreeMaps((prev) => (prev.some((x) => x.id === m.id) ? prev.map((x) => (x.id === m.id ? m : x)) : [...prev, m]));
+    freeMapsRef.current = freeMapsRef.current.some((x) => x.id === m.id) ? freeMapsRef.current.map((x) => (x.id === m.id ? m : x)) : [...freeMapsRef.current, m];
+    clearTimeout(freeMapTimers.current[m.id]);
+    freeMapTimers.current[m.id] = setTimeout(() => flushFreeMap(m.id), 1500);
+    setFreeMapSave("saving");
+  }, [flushFreeMap]);
+  const removeFreeMap = useCallback(async (id) => {
+    clearTimeout(freeMapTimers.current[id]);
+    delete freeMapTimers.current[id];
+    freeMapPending.current.delete(id);
+    setFreeMaps((prev) => prev.filter((x) => x.id !== id));
+    setFreeMapSave("saving");
+    try {
+      const res = await deleteFreeMap(id);
+      if (res?.deleted == null) throw new Error("サーバーが自由マップの削除に対応していません(GAS未反映)");
+      setFreeMapSave("saved");
+    } catch (err) {
+      console.warn("[freemap] delete failed", err);
+      setFreeMapSave("error");
+    }
+  }, []);
+  const retryFreeMaps = useCallback(() => { [...freeMapPending.current].forEach((id) => flushFreeMap(id)); }, [flushFreeMap]);
 
   // 入口の4ビュー切替(マップ/ロードマップ/今日/PJ)。デフォルトは「今日」。端末ローカルに保持
   const [mainView, setMainView] = useState(() => {
@@ -2103,6 +2153,11 @@ export default function App() {
       hasLoadedRef.current = true;
       setSaveState("idle");
       setViewerName(data.viewerName || "");
+      // 自由マップ: まだ保存できていない手元の変更は残し、それ以外はサーバーの内容にそろえる
+      setFreeMaps((prev) => {
+        const pending = prev.filter((m) => freeMapPending.current.has(m.id));
+        return [...data.freeMaps.filter((m) => !freeMapPending.current.has(m.id)), ...pending];
+      });
       if (data.viewerScope !== "work") loadOutlook();
       try {
         const kamo = await loadKamoTodos();
@@ -2211,6 +2266,15 @@ export default function App() {
     if (topTab === effectiveOwner && subTab !== "総合") setAddSub(subTab);
     else setAddSub((prev) => (REAL_SUBS.some((s) => s.key === prev) ? prev : REAL_SUBS[0].key));
   }, [effectiveOwner, subTab, topTab, ownerHasSub]);
+
+  // 自由マップ: 開いているタブのものだけ(総合タブでは全部)。PJの絞り込みと同じ考え方
+  const visibleFreeMaps = useMemo(() => {
+    if (topTab === "総合") return freeMaps;
+    if (topTab === "家族") return freeMaps.filter((m) => m.owner === "家族");
+    let list = freeMaps.filter((m) => m.owner === topTab);
+    if (subTab !== "総合") list = list.filter((m) => m.subcategory === subTab);
+    return list;
+  }, [freeMaps, topTab, subTab]);
 
   const visibleProjects = useMemo(() => {
     if (!projects) return [];
@@ -3571,7 +3635,7 @@ export default function App() {
         <section style={{ ...styles.panel, borderColor: activeTopColor, borderRadius: PERSON_KEYS.includes(topTab) ? "0 0 10px 10px" : styles.panel.borderRadius }}>
           {showTaskSections && (
             <nav style={styles.viewSwitcher} role="tablist" aria-label="表示切替">
-              {[{ k: "map", label: "マップ" }, { k: "overview", label: "ロードマップ" }, { k: "today", label: "カレンダー" }, { k: "pj", label: "PJ" }].map((v) => (
+              {[{ k: "map", label: "マップ" }, { k: "freemap", label: "自由マップ" }, { k: "overview", label: "ロードマップ" }, { k: "today", label: "カレンダー" }, { k: "pj", label: "PJ" }].map((v) => (
                 <button key={v.k} type="button" role="tab" aria-selected={mainView === v.k} onClick={() => setMainView(v.k)}
                   style={{ ...styles.viewSwitcherBtn, background: mainView === v.k ? activeTopColor : "transparent", color: mainView === v.k ? "#FFFFFF" : activeTopColor, borderColor: activeTopColor }}>
                   {v.label}
@@ -3943,6 +4007,24 @@ export default function App() {
               addPJRequest={mapAddPJRequest}
               groups={viewGroups}
               onAddPJRequestDone={() => setMapAddPJRequest(null)}
+            />
+          )}
+
+          {showTaskSections && mainView === "freemap" && (
+            <FreeMapView
+              maps={visibleFreeMaps}
+              tabKey={`${topTab}/${subTab}`}
+              scope={{ owner: effectiveOwner, subcategory: ownerHasSub ? addSub : null }}
+              projects={projects || []}
+              tabProjects={visibleProjects.filter((p) => !p.status)}
+              todayStr={todayStr}
+              onUpsert={upsertFreeMap}
+              onDelete={removeFreeMap}
+              saveState={freeMapSave}
+              onRetrySave={retryFreeMaps}
+              onOpenPJ={setPjDetailModal}
+              onOpenTask={(pjId, taskId) => setTaskEditModal({ pjId, taskId })}
+              onOpenSub={(pjId, taskId, subId) => setCalSubtaskModal({ pjId, taskId, subId })}
             />
           )}
 
