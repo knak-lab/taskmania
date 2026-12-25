@@ -639,13 +639,12 @@ function EdgeLabel({ edge, onCommit }) {
   );
 }
 
-// 今のタブの PJ → タスク → サブタスクを選ぶ。上の段を選ぶと下の段もまとめて選ばれる
+// 今のタブの PJ → タスクを選ぶ（サブタスクは取り込まない）。PJを選ぶとその下のタスクもまとめて選ばれる
 function ImportDialog({ projects, onClose, onImport }) {
   const [checked, setChecked] = useState(() => new Set());
   const [open, setOpen] = useState(() => new Set());
   const keysUnder = (kind, obj) => {
-    if (kind === "s") return ["s:" + obj.id];
-    if (kind === "t") return ["t:" + obj.id, ...(obj.subtasks || []).map((s) => "s:" + s.id)];
+    if (kind === "t") return ["t:" + obj.id];
     return ["p:" + obj.id, ...(obj.tasks || []).flatMap((t) => keysUnder("t", t))];
   };
   const toggle = (kind, obj) => setChecked((prev) => {
@@ -661,11 +660,7 @@ function ImportDialog({ projects, onClose, onImport }) {
       const pk = "pj:" + p.id;
       if (checked.has("p:" + p.id)) picked.push({ ref: { kind: "pj", pjId: p.id }, text: (p.goalTarget ? "☆" : "") + p.name, parentKeys: [] });
       (p.tasks || []).forEach((t) => {
-        const tk = "task:" + t.id;
         if (checked.has("t:" + t.id)) picked.push({ ref: { kind: "task", pjId: p.id, taskId: t.id }, text: t.name, parentKeys: [pk] });
-        (t.subtasks || []).forEach((s) => {
-          if (checked.has("s:" + s.id)) picked.push({ ref: { kind: "sub", pjId: p.id, taskId: t.id, subId: s.id }, text: s.text, parentKeys: [tk, pk] });
-        });
       });
     });
     onImport(picked);
@@ -674,7 +669,7 @@ function ImportDialog({ projects, onClose, onImport }) {
     <div className="fm-modal-bg" onPointerDown={onClose}>
       <div className="fm-modal" onPointerDown={(e) => e.stopPropagation()}>
         <div className="fm-modal-h">
-          <h3>取り込み（PJ・タスク・サブタスク）</h3>
+          <h3>取り込み（PJ・タスク）</h3>
           <button type="button" onClick={onClose} aria-label="閉じる">×</button>
         </div>
         <p className="fm-modal-note">選んだものをリンクとして置きます。名前や完了は元のデータに合わせて表示され、自由マップからは元のデータを変えません。</p>
@@ -688,19 +683,11 @@ function ImportDialog({ projects, onClose, onImport }) {
                 {(p.goalTarget ? "☆" : "") + p.name}
               </label>
               {open.has("p" + p.id) && (p.tasks || []).map((t) => (
-                <div key={t.id}>
-                  <label className="fm-tr task">
-                    <button type="button" className="fm-tw" onClick={() => flip("t" + t.id)} disabled={!(t.subtasks || []).length}>{(t.subtasks || []).length ? (open.has("t" + t.id) ? "▾" : "▸") : "・"}</button>
-                    <input type="checkbox" checked={checked.has("t:" + t.id)} onChange={() => toggle("t", t)} />
-                    {t.name}
-                  </label>
-                  {open.has("t" + t.id) && (t.subtasks || []).map((s) => (
-                    <label key={s.id} className={`fm-tr sub${s.done ? " done" : ""}`}>
-                      <input type="checkbox" checked={checked.has("s:" + s.id)} onChange={() => toggle("s", s)} />
-                      {s.text}
-                    </label>
-                  ))}
-                </div>
+                <label key={t.id} className={`fm-tr task${t.done ? " done" : ""}`}>
+                  <span className="fm-tw">・</span>
+                  <input type="checkbox" checked={checked.has("t:" + t.id)} onChange={() => toggle("t", t)} />
+                  {t.name}
+                </label>
               ))}
             </div>
           ))}

@@ -77,8 +77,8 @@
 .fm-tr:hover { background: var(--soft); }
 .fm-tr.pj { font-weight: 800; }
 .fm-tr.task { padding-left: 24px; font-weight: 600; }
-.fm-tr.sub { padding-left: 66px; }
-.fm-tr.sub.done { color: #9B9B9B; text-decoration: line-through; }
+.fm-tr.task .fm-tw { text-align: center; }
+.fm-tr.task.done { color: #9B9B9B; text-decoration: line-through; }
 .fm-tw { border: none; background: none; width: 18px; padding: 0; cursor: pointer; color: var(--muted); font-size: 12px; }
 .fm-tw:disabled { cursor: default; }
 .fm-modal-f { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; font-size: 13px; }
